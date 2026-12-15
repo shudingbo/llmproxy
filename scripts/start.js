@@ -17,7 +17,7 @@ const check = process.argv.includes('--check')
 
 const run = (args, label) => {
   console.log(`[start] ${label}`)
-  const r = spawnSync('pnpm', args, { cwd: ROOT, stdio: 'inherit' })
+  const r = spawnSync('pnpm', args, { cwd: ROOT, stdio: 'inherit', windowsHide: true })
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
 
@@ -39,5 +39,7 @@ if (rebuild) {
 // 除 --check / --rebuild 外的启动参数（如 --host/--port）原样透传给 server 进程
 const serverArgs = process.argv.slice(2).filter((a) => a !== '--check' && a !== '--rebuild')
 console.log('[start] 启动服务 node server/dist/index.js')
-const s = spawnSync(process.execPath, [join(ROOT, 'server/dist/index.js'), ...serverArgs], { cwd: ROOT, stdio: 'inherit' })
+// windowsHide: true —— pm2 容器进程没有控制台，派生 console 子进程时 Windows 会
+// 自动分配一个新控制台（弹出终端窗口）；windowsHide 让子进程不分配新控制台。
+const s = spawnSync(process.execPath, [join(ROOT, 'server/dist/index.js'), ...serverArgs], { cwd: ROOT, stdio: 'inherit', windowsHide: true })
 process.exit(s.status ?? 0)

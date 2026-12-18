@@ -9,11 +9,13 @@ import type { SessionBindInfo, SessionUsageRecord } from '../session/db.js'
  * - downstreamModel：按下游模型分桶计数
  * - sessionKey：会话键（格式 `${downstreamModel}::${raw}`），会话亲和路由据此粘附同一上游
  * - client：会话来源标记（open-webui / content-hash），绑定会话时透传给 SessionStore
+ * - clientIp：客户端 IP，绑定会话时落库为「会话创建时的访问 IP」
  */
 export interface RequestCtx {
   downstreamModel: string // 用于按下游模型分桶计数
   sessionKey?: string // 可选：会话亲和路由的会话键，缺省走兜底均衡器
   client?: string // 可选：会话来源标记，仅用于会话绑定时透传
+  clientIp?: string // 可选：客户端 IP，仅用于会话绑定时落库
 }
 
 /**
@@ -107,6 +109,7 @@ export class SessionAffinityLoadBalancer implements LoadBalancer {
       downstreamModel: ctx.downstreamModel,
       upstreamId: picked.upstreamId,
       upstreamModel: picked.model,
+      clientIp: ctx.clientIp,
     })
     return picked
   }

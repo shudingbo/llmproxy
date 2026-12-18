@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   downstream_model TEXT NOT NULL,
   upstream_id      TEXT NOT NULL,      -- 粘附的上游 id
   upstream_model   TEXT NOT NULL,
+  client_ip        TEXT NOT NULL DEFAULT '',  -- 会话创建时的客户端 IP（提取口径见 session/ip.ts）
   created_at       INTEGER NOT NULL,   -- epoch ms
   updated_at       INTEGER NOT NULL,   -- epoch ms
   -- 用量统计（逐请求累加，见 recordUsage；捕获口径见 session/usage.ts）
@@ -89,18 +90,32 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);
 ```
 
-旧版本构建已建的 `sessions` 表打开时自动 `ALTER TABLE ADD COLUMN` 补齐统计列（既有行取默认 0）。
+旧版本构建已建的 `sessions` 表打开时自动 `ALTER TABLE ADD COLUMN` 补齐 `client_ip` 与统计列（既有行取默认值）。
+
+### 客户端 IP 采集（`session/ip.ts`）
+
+客户端 IP 在**会话创建（bind）时**采集一次并落库，之后该会话的请求即使来自其它 IP 也不改写此值——`touch` / `rebind` / `recordUsage` 都是 UPDATE-only 且不触碰 `client_ip` 列。
+
+提取顺序：
+
+1. `X-Forwarded-For` 头的最左一节（最靠近客户端的那一跳；网关前面挂 nginx / LB 时的真实来源）
+2. 回退 TCP 直连地址（`req.socket.remoteAddress`）
+3. 均取不到时落库为空串
+
+IPv4 映射地址（`::ffff:1.2.3.4`）统一归一化为 `1.2.3.4`。
+
+请求侧把 IP 放进路由上下文 `RequestCtx.clientIp`（`server/src/server/openai.ts` 与 `ollama.ts` 的 chat / responses 处理器构造 ctx 处），由 `SessionAffinityLoadBalancer` 在 bind 时透传给 `SessionStore`。`embeddings` / `rerank` 不产生会话粘附，不带该字段。
 
 操作原语（better-sqlite3 同步 API + 预编译语句）：
 
 | 方法 | SQL 语义 | 说明 |
 | --- | --- | --- |
 | `get(sessionKey)` | `SELECT * WHERE session_key = ?` | 不存在返回 undefined |
-| `bind(sessionKey, info)` | `INSERT OR REPLACE` | 覆盖式写入，created_at / updated_at 均 now；统计列随整体替换重置为 0（新粘附生命周期） |
+| `bind(sessionKey, info)` | `INSERT OR REPLACE` | 覆盖式写入，created_at / updated_at 均 now；统计列随整体替换重置为 0（新粘附生命周期）；client_ip 随本次写入落库 |
 | `touch(sessionKey)` | `UPDATE ... SET updated_at = now` | 仅刷新更新时间；记录不存在返回 false |
 | `rebind(sessionKey, upstreamId, upstreamModel)` | `UPDATE ... SET upstream_id, upstream_model, updated_at = now` | 改绑到实际成功上游；不存在则静默忽略 |
 | `recordUsage(sessionKey, record)` | `UPDATE ... SET request_count = request_count + 1, 统计列 += ?` | 一次成功请求的用量累加；UPDATE-only，行不存在（已解绑/清理）返回 false 且不复活 |
-| `list({offset, limit, client?, keyword?})` | `ORDER BY updated_at DESC LIMIT ? OFFSET ?` + `COUNT(*)` | client 精确匹配，keyword 模糊匹配 session_id / upstream_id；total 不含分页 |
+| `list({offset, limit, client?, keyword?, model?, ip?})` | `ORDER BY updated_at DESC LIMIT ? OFFSET ?` + `COUNT(*)` | client / model 精确匹配，ip 模糊匹配 client_ip，keyword 模糊匹配 session_id / upstream_id；total 不含分页 |
 | `delete(sessionKey)` | `DELETE WHERE session_key = ?` | 返回是否删除成功 |
 | `clear()` | `DELETE FROM sessions` | 清空整表，返回条数 |
 | `cleanup(maxAgeMs)` | `DELETE WHERE updated_at < now - maxAgeMs` | 过期清理原语（调度由装配层负责） |

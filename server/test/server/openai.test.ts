@@ -83,7 +83,7 @@ const attempts: Array<{ upstreamId: string; ok: boolean; durationMs: number; sta
 // 内存 fake 会话存储：实现 SessionStoreLike（get/touch/bind/rebind/recordUsage）并记录调用，供会话亲和 / 用量统计用例断言
 class FakeSessionStore implements SessionStoreLike {
   records = new Map<string, { upstream_id: string }>()
-  bindCalls: Array<{ sessionKey: string; upstreamId: string; client: string }> = []
+  bindCalls: Array<{ sessionKey: string; upstreamId: string; client: string; clientIp?: string }> = []
   rebindCalls: Array<{ sessionKey: string; upstreamId: string; upstreamModel: string }> = []
   touchCalls: string[] = []
   recordUsageCalls: Array<{ sessionKey: string; record: import('../../src/session/db.js').SessionUsageRecord }> = []
@@ -99,7 +99,12 @@ class FakeSessionStore implements SessionStoreLike {
   }
 
   bind(sessionKey: string, info: SessionBindInfo): void {
-    this.bindCalls.push({ sessionKey, upstreamId: info.upstreamId, client: info.client })
+    this.bindCalls.push({
+      sessionKey,
+      upstreamId: info.upstreamId,
+      client: info.client,
+      clientIp: info.clientIp,
+    })
     this.records.set(sessionKey, { upstream_id: info.upstreamId })
   }
 
@@ -901,6 +906,36 @@ describe('OpenAI 会话亲和路由', () => {
     expect(res2.status).toBe(200)
     expect(hitU1).toBe(2)
     expect(hitU2).toBe(0)
+  })
+
+  it('绑定会话时记录客户端 IP（X-Forwarded-For 优先，回退直连地址）', async () => {
+    const url = await startMock(async (req, res) => {
+      await readBody(req)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ id: 'c1', object: 'chat.completion', choices: [] }))
+    })
+    addClient('u1', url)
+    const session = new FakeSessionStore()
+    buildApp(session)
+
+    // 带 X-Forwarded-For → 取最左一节
+    const res1 = await request(app)
+      .post('/v1/chat/completions')
+      .set('X-OpenWebUI-Chat-Id', 'chat-ip-1')
+      .set('X-Forwarded-For', '203.0.113.7, 10.0.0.1')
+      .send({ model: 'gpt-4', messages: [{ role: 'user', content: 'hi' }] })
+    expect(res1.status).toBe(200)
+    expect(session.bindCalls).toHaveLength(1)
+    expect(session.bindCalls[0].clientIp).toBe('203.0.113.7')
+
+    // 无 X-Forwarded-For → 回退 TCP 直连地址（supertest 走 127.0.0.1）
+    const res2 = await request(app)
+      .post('/v1/chat/completions')
+      .set('X-OpenWebUI-Chat-Id', 'chat-ip-2')
+      .send({ model: 'gpt-4', messages: [{ role: 'user', content: 'hi' }] })
+    expect(res2.status).toBe(200)
+    expect(session.bindCalls).toHaveLength(2)
+    expect(session.bindCalls[1].clientIp).toBe('127.0.0.1')
   })
 
   it('首选上游失败回退成功后，会话粘附改绑到实际成功上游', async () => {

@@ -1294,6 +1294,66 @@ describe('会话粘附映射 /admin/api/sessions', () => {
     expect(page.body.total).toBe(3)
   })
 
+  it('GET model 精确过滤虚拟模型、ip 模糊过滤访问 IP', async () => {
+    sessionStore.bind(
+      'gpt-4o::chat-1',
+      makeSessionInfo({ sessionId: 'sess-alpha', clientIp: '192.168.1.10' }),
+    )
+    sessionStore.bind(
+      'claude::chat-2',
+      makeSessionInfo({
+        sessionId: 'sess-beta',
+        clientIp: '192.168.2.20',
+        downstreamModel: 'claude',
+      }),
+    )
+    sessionStore.bind(
+      'gpt-4o::chat-3',
+      makeSessionInfo({ sessionId: 'sess-gamma', clientIp: '10.0.0.5' }),
+    )
+
+    // model 精确匹配 downstream_model
+    const byModel = await req().get('/admin/api/sessions?model=gpt-4o')
+    expect(byModel.body.total).toBe(2)
+    expect(byModel.body.rows.map((r: { session_id: string }) => r.session_id).sort()).toEqual([
+      'sess-alpha',
+      'sess-gamma',
+    ])
+
+    // ip 模糊匹配 client_ip（网段前缀）
+    const byIp = await req().get('/admin/api/sessions?ip=192.168.')
+    expect(byIp.body.total).toBe(2)
+    expect(byIp.body.rows.map((r: { session_id: string }) => r.session_id).sort()).toEqual([
+      'sess-alpha',
+      'sess-beta',
+    ])
+
+    // model + ip 组合筛选
+    const combined = await req().get('/admin/api/sessions?model=gpt-4o&ip=192.168.')
+    expect(combined.body.total).toBe(1)
+    expect(combined.body.rows[0].session_id).toBe('sess-alpha')
+  })
+
+  it('GET session-models 返回已启用的虚拟模型（别名级总开关关闭的不返回）', async () => {
+    const res = await req().get('/admin/api/session-models')
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ models: ['gpt-4', 'only-u2'] })
+
+    // 关闭某个别名的总开关 → 该别名不再出现在下拉候选里
+    store.set(
+      {
+        ...store.get(),
+        downstreamModels: {
+          ...store.get().downstreamModels,
+          'gpt-4': { disabled: true, candidates: [{ upstreamId: 'u1', model: 'gpt-4-u1' }] },
+        },
+      },
+      { source: 'admin' },
+    )
+    const after = await req().get('/admin/api/session-models')
+    expect(after.body).toEqual({ models: ['only-u2'] })
+  })
+
   it('GET 非法 offset/limit 返回 400', async () => {
     const neg = await req().get('/admin/api/sessions?offset=-1')
     expect(neg.status).toBe(400)

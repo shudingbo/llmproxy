@@ -88,11 +88,15 @@ const LogQuerySchema: ZodType<LogQuery> = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
 })
 
-// 会话粘附查询参数：client 精确匹配、keyword 模糊匹配 session_id/upstream_id（过滤由 SessionStore.list 实现）
+// 会话粘附查询参数：client 精确匹配、model 精确匹配（虚拟模型别名）、
+// ip 模糊匹配 client_ip（支持按网段前缀筛选）、keyword 模糊匹配 session_id/upstream_id
+// （过滤由 SessionStore.list 实现）
 // offset/limit 游标分页：最新（updated_at 倒序）在前，offset 默认 0，limit 默认 100 上限 500
 interface SessionQuery {
   client?: string
   keyword?: string
+  model?: string
+  ip?: string
   offset: number
   limit: number
 }
@@ -100,6 +104,8 @@ interface SessionQuery {
 const SessionQuerySchema: ZodType<SessionQuery> = z.object({
   client: z.string().optional(),
   keyword: z.string().optional(),
+  model: z.string().optional(),
+  ip: z.string().optional(),
   // query 参数均为字符串，用 coerce 转数字；int/min/max 校验不通过返回 400
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(500).default(100),
@@ -586,17 +592,18 @@ export function registerAdminRoutes(app: Express, deps: AdminDeps): void {
     })
   })
 
-  // 会话粘附映射分页列表：updated_at 倒序（由 SessionStore.list 实现）；client 精确匹配、keyword 模糊匹配
-  // session_id/upstream_id；offset/limit 游标分页，total 为满足筛选条件的总数（不含分页）
+  // 会话粘附映射分页列表：updated_at 倒序（由 SessionStore.list 实现）；
+  // client / model 精确匹配、ip 模糊匹配 client_ip、keyword 模糊匹配 session_id/upstream_id；
+  // offset/limit 游标分页，total 为满足筛选条件的总数（不含分页）
   app.get('/admin/api/sessions', (req: Request, res: Response) => {
     const parsed = SessionQuerySchema.safeParse(req.query)
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_query', issues: parsed.error.issues.map((i) => i.message) })
       return
     }
-    const { client, keyword, offset, limit } = parsed.data
+    const { client, keyword, model, ip, offset, limit } = parsed.data
     try {
-      const { rows, total } = sessionStore.list({ offset, limit, client, keyword })
+      const { rows, total } = sessionStore.list({ offset, limit, client, keyword, model, ip })
       res.json({ rows, total })
     } catch (err) {
       getLogger().warn({ err }, '会话粘附列表查询失败')
@@ -611,6 +618,20 @@ export function registerAdminRoutes(app: Express, deps: AdminDeps): void {
     } catch (err) {
       getLogger().warn({ err }, '会话客户端列表查询失败')
       res.status(500).json({ error: 'session_clients_failed' })
+    }
+  })
+
+  // 已启用的虚拟模型（下游别名）列表：供 Sessions 页「虚拟模型」筛选下拉动态获取。
+  // 只返回别名级总开关未关闭（disabled !== true）的别名；按配置插入顺序输出
+  app.get('/admin/api/session-models', (_req: Request, res: Response) => {
+    try {
+      const models = Object.entries(store.get().downstreamModels)
+        .filter(([, group]) => group.disabled !== true)
+        .map(([alias]) => alias)
+      res.json({ models })
+    } catch (err) {
+      getLogger().warn({ err }, '会话虚拟模型列表查询失败')
+      res.status(500).json({ error: 'session_models_failed' })
     }
   })
 

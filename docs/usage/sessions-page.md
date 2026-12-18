@@ -16,6 +16,7 @@
 | 会话键 | 网关内部使用的粘附键，格式为 `虚拟模型::会话原始值`，表格内显示前 32 位 |
 | Client | 会话键来源，彩色标签：`open-webui`（蓝）、`x-session-id`（深蓝）、`ywnrs`（红）、`content-hash`（绿）、`unknown`（橙） |
 | 虚拟模型 | 下游模型别名（`downstreamModels` 的键） |
+| 访问 IP | **会话创建时**的客户端 IP（后续请求不更新）；空串显示为 `-` |
 | 粘附上游 | 该会话当前粘附的上游 ID 与上游侧模型名 |
 | 创建时间 / 更新时间 | 映射的创建与最近一次命中时间（本地时区） |
 | 操作 | 该行的「解绑」按钮 |
@@ -25,9 +26,25 @@
 | 条件 | 说明 |
 | --- | --- |
 | **客户端** | 下拉：全部 / `open-webui` / `x-session-id` / `ywnrs` / `content-hash` / `unknown`，**精确匹配** |
+| **虚拟模型** | 下拉：全部 / 已启用的虚拟模型别名（`downstreamModels` 中别名级总开关未关闭的项，按配置插入顺序），**精确匹配** |
+| **IP** | 输入框：对「访问 IP」做**模糊匹配**，可按网段前缀筛选（如 `192.168.` 命中该网段全部会话） |
 | **关键字** | 对 `session_id` 或 `upstream_id` 做模糊匹配，输入后回车或点「查询」立即生效 |
 
 筛选条件变更同样防抖 300ms 自动刷新。列表按**更新时间倒序**（最近活动的会话在最前）。
+
+## 访问 IP 口径
+
+客户端 IP 在**会话创建（绑定）时**采集一次并落库，之后该会话的请求即使来自其它 IP 也不会改写此值（`touch` / `rebind` / 用量累加均不触碰该列）。
+
+提取顺序（`server/src/session/ip.ts`）：
+
+1. `X-Forwarded-For` 头的**最左一节**（最靠近客户端的那一跳）——网关前面挂 nginx / LB 时的真实来源
+2. 回退到 TCP 直连地址（`req.socket.remoteAddress`）
+3. 均取不到时落库为空串
+
+IPv4 映射地址（`::ffff:1.2.3.4`）统一归一化为 `1.2.3.4`。
+
+> 旧版本创建的会话没有 IP 信息，升级后该列显示 `-`。
 
 ## 分页
 
@@ -82,7 +99,9 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/admin/api/sessions` | 分页列表：`?offset&limit&client&keyword`（updated_at 倒序），返回 `rows` / `total` |
+| GET | `/admin/api/sessions` | 分页列表：`?offset&limit&client&model&ip&keyword`（updated_at 倒序），返回 `rows` / `total` |
+| GET | `/admin/api/session-clients` | 会话来源客户端去重列表（供「客户端」下拉） |
+| GET | `/admin/api/session-models` | 已启用的虚拟模型别名列表（供「虚拟模型」下拉） |
 | DELETE | `/admin/api/sessions/:sessionKey` | 解绑单条，返回 `{ deleted: boolean }` |
 | DELETE | `/admin/api/sessions` | 清空全部，返回 `{ deleted: number }` |
 | POST | `/admin/api/sessions/cleanup` | 立即过期清理（按 `cleanupMaxAgeMs`），返回 `{ deleted: number }` |

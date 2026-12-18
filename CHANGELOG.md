@@ -6,6 +6,13 @@
 
 ### 新增
 
+- **Sessions 页新增「访问 IP」记录与「虚拟模型」「IP」两个查询条件**
+  - **访问 IP 采集**：客户端 IP 在**会话创建（bind）时**采集一次并落库，之后该会话的请求即使来自其它 IP 也不改写此值（`touch` / `rebind` / 用量累加均不触碰该列）。`sessions` 表新增 `client_ip` 列（旧库打开时自动 `ALTER TABLE` 迁移，既有行取空串）。提取口径（新增 `server/src/session/ip.ts` 的 `extractClientIp`）：优先取 `X-Forwarded-For` 最左一节（网关前面挂 nginx / LB 时的真实来源），回退 TCP 直连地址（`req.socket.remoteAddress`），均取不到时落空串；IPv4 映射地址（`::ffff:1.2.3.4`）统一归一化为 `1.2.3.4`。请求侧经 `RequestCtx.clientIp` 透传——`openai.ts` / `ollama.ts` 的 chat 与 responses 处理器构造 ctx 处注入，`SessionAffinityLoadBalancer` 在 bind 时落库；`embeddings` / `rerank` 不产生会话粘附，不带该字段
+  - **「虚拟模型」筛选**：`GET /admin/api/sessions` 新增 `model` 查询参数（**精确匹配** `downstream_model`）；新增 `GET /admin/api/session-models` 返回已启用的虚拟模型别名列表（别名级总开关未关闭的项，按配置插入顺序），供前端下拉动态获取
+  - **「IP」筛选**：`GET /admin/api/sessions` 新增 `ip` 查询参数，对 `client_ip` 做**模糊匹配**（可按网段前缀筛选，如 `192.168.`）
+  - **前端**：`/sessions` 页新增「访问 IP」列（空串显示 `-`）；筛选栏新增「虚拟模型」下拉与「IP」输入框，与既有两个条件一同防抖 300ms 自动刷新
+  - **测试**：`test/session/ip.test.ts` 新增 7 例（XFF 优先 / 多跳取最左 / 回退直连地址 / IPv4 映射归一化）+ `test/session/db.test.ts` 新增 3 例（bind 写入 client_ip、touch / rebind / recordUsage 不改写该列、model 与 ip 筛选）+ `test/server/admin.test.ts` 新增 2 例（model / ip 筛选与组合筛选、`session-models` 只返回已启用别名）+ `test/server/openai.test.ts` 新增 1 例（e2e：XFF 优先与直连地址回退）+ `test/router/load-balancer.test.ts` 新增 1 例（bind 透传 `clientIp`）
+
 - **管理端「数据库管理」页（SystemConfig 新 tab）**：数据库状态可视化 + 收缩门限可配置 + 手动收缩按钮
   - **状态接口**：`GET /admin/api/database` 返回 DB 文件路径 / 文件与 WAL 大小 / 页级分布（`page_size` / `page_count` / 存活 `usedBytes` / 空闲 `freeBytes`）/ `auto_vacuum` 模式 / 各用户表行数与 B-tree 占用（`dbstat` 虚表聚合，按占用降序；编译产物缺 dbstat 时降级为仅行数）。新增 `getDatabaseStats`（`server/src/db/vacuum.ts`，只读连接在线查询，不产生写锁）
   - **手动收缩**：`POST /admin/api/database/vacuum` 无视门限直接回收全部空闲页（`threshold=1`）；库未处于 incremental auto_vacuum 模式时先做一次性模式转换（内部全量 VACUUM，幂等），保证按钮在任何库上都有效。响应携带释放字节数与收缩后的最新状态（前端免二次查询）

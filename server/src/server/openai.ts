@@ -13,6 +13,7 @@ import { executeWithFallback, isFallbackableAxiosError } from '../router/fallbac
 import { Router } from '../router/index.js'
 import type { LoadBalancer, SessionStoreLike } from '../router/load-balancer.js'
 import { buildUpstreamSessionHeaders, extractSessionKey } from '../session/key.js'
+import { extractClientIp } from '../session/ip.js'
 import { extractChatUsage, extractResponsesUsage, recordSessionUsage, SseUsageTap } from '../session/usage.js'
 import type { SessionMonitor } from '../monitor/index.js'
 import type {
@@ -203,6 +204,7 @@ export function registerOpenAIRoutes(app: Express, deps: OpenAIDeps): void {
       downstreamModel: model,
       sessionKey: session !== undefined ? `${model}::${session.raw}` : undefined,
       client: session?.client,
+      clientIp: extractClientIp(req),
     }
     // 监控 tap：请求侧消息去重落库（在模型名改写前取原始 body；无会话键时 no-op）
     monitor?.recordRequest(ctx.sessionKey, body.messages)
@@ -276,6 +278,7 @@ export function registerOpenAIRoutes(app: Express, deps: OpenAIDeps): void {
       downstreamModel: model,
       sessionKey: session !== undefined ? `${model}::${session.raw}` : undefined,
       client: session?.client,
+      clientIp: extractClientIp(req),
     }
     // 监控 tap：请求侧消息去重落库（在模型名改写前取原始 body；无会话键时 no-op）
     monitor?.recordRequest(ctx.sessionKey, body.messages)
@@ -382,6 +385,7 @@ export function registerOpenAIRoutes(app: Express, deps: OpenAIDeps): void {
       downstreamModel: model,
       sessionKey: session !== undefined ? `${model}::${session.raw}` : undefined,
       client: session?.client,
+      clientIp: extractClientIp(req),
     }
     // 监控 tap：请求侧消息（归一化 chat 形状，与会话键提取同一口径）去重落库
     monitor?.recordRequest(ctx.sessionKey, responsesToChatMessages(body as ResponsesRequest))

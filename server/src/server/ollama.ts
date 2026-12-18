@@ -14,6 +14,7 @@ import { executeWithFallback, isFallbackableAxiosError } from '../router/fallbac
 import { Router } from '../router/index.js'
 import type { LoadBalancer, SessionStoreLike } from '../router/load-balancer.js'
 import { buildUpstreamSessionHeaders, extractSessionKey } from '../session/key.js'
+import { extractClientIp } from '../session/ip.js'
 import { extractChatUsage, recordSessionUsage, SseUsageTap } from '../session/usage.js'
 import type { SessionMonitor } from '../monitor/index.js'
 import type { OpenAIUpstreamClient, UpstreamChatRequest, UpstreamChatResponse } from '../upstream/openai.js'
@@ -136,6 +137,7 @@ export function registerOllamaRoutes(app: Express, deps: OllamaDeps): void {
       downstreamModel: model,
       sessionKey: session !== undefined ? `${model}::${session.raw}` : undefined,
       client: session?.client,
+      clientIp: extractClientIp(req),
     }
     // 监控 tap：请求侧消息（转换为实际发给上游的 OpenAI 形状；模型名不影响消息内容）去重落库
     monitor?.recordRequest(ctx.sessionKey, convertChatRequest({ ...body, model }).messages)
@@ -220,6 +222,7 @@ export function registerOllamaRoutes(app: Express, deps: OllamaDeps): void {
       downstreamModel: model,
       sessionKey: session !== undefined ? `${model}::${session.raw}` : undefined,
       client: session?.client,
+      clientIp: extractClientIp(req),
     }
     // 监控 tap：请求侧消息（转换为实际发给上游的 OpenAI 形状；模型名不影响消息内容）去重落库
     monitor?.recordRequest(ctx.sessionKey, convertChatRequest({ ...body, model }).messages)

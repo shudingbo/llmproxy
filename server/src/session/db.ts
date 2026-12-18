@@ -13,6 +13,7 @@ export interface SessionRow {
   downstream_model: string
   upstream_id: string // 粘附的上游 id
   upstream_model: string // 上游侧模型名
+  client_ip: string // 会话创建时的客户端 IP（后续请求不更新；缺省空串）
   created_at: number // epoch ms
   updated_at: number // epoch ms
   // ===== 用量统计（逐请求累加，见 recordUsage；来源见 session/usage.ts）=====
@@ -52,10 +53,12 @@ export interface SessionBindInfo {
   downstreamModel: string
   upstreamId: string
   upstreamModel: string
+  // 会话创建时的客户端 IP（缺省 ''；见 session/ip.ts 的提取口径）
+  clientIp?: string
 }
 
 // 建表语句（契约固定）：session_key 主键；updated_at 建索引，供倒序排序与过期清理使用
-// 后 7 列为用量统计（逐请求累加，见 recordUsage）
+// 后 7 列为用量统计（逐请求累加，见 recordUsage）；client_ip 记录会话创建时的客户端 IP
 const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sessions (
   session_key      TEXT PRIMARY KEY,
   session_id       TEXT NOT NULL,
@@ -63,6 +66,7 @@ const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sessions (
   downstream_model TEXT NOT NULL,
   upstream_id      TEXT NOT NULL,
   upstream_model   TEXT NOT NULL,
+  client_ip        TEXT NOT NULL DEFAULT '',
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL,
   request_count     INTEGER NOT NULL DEFAULT 0,
@@ -76,9 +80,10 @@ const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sessions (
 
 const CREATE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);`
 
-// 用量统计列迁移清单：旧版本构建已建的 sessions 表缺这些列 → 打开时逐列补齐（既有行取默认 0），
+// 补列迁移清单：旧版本构建已建的 sessions 表缺这些列 → 打开时逐列补齐（既有行取默认值），
 // 与 session_messages.reasoning 的迁移同口径
-const USAGE_COLUMN_MIGRATIONS = [
+const COLUMN_MIGRATIONS = [
+  { name: 'client_ip', ddl: "client_ip TEXT NOT NULL DEFAULT ''" },
   { name: 'request_count', ddl: 'request_count INTEGER NOT NULL DEFAULT 0' },
   { name: 'prompt_tokens', ddl: 'prompt_tokens INTEGER NOT NULL DEFAULT 0' },
   { name: 'completion_tokens', ddl: 'completion_tokens INTEGER NOT NULL DEFAULT 0' },
@@ -96,6 +101,7 @@ const SESSION_COLUMNS = [
   'downstream_model',
   'upstream_id',
   'upstream_model',
+  'client_ip',
   'created_at',
   'updated_at',
   'request_count',
@@ -113,7 +119,24 @@ export class SessionStore {
   // 预编译语句：better-sqlite3 为同步 API，不使用 async/await
   private readonly getStmt: Database.Statement<[string], SessionRow>
   private readonly upsertStmt: Database.Statement<
-    [string, string, string, string, string, string, number, number, number, number, number, number, number, number, number]
+    [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ]
   >
   private readonly touchStmt: Database.Statement<[number, string]>
   private readonly rebindStmt: Database.Statement<[string, string, number, string]>
@@ -130,11 +153,11 @@ export class SessionStore {
     // WAL：读写并发更友好；journal 文件与 db 同目录，随 db 文件一起清理
     this.db.pragma('journal_mode = WAL')
     this.db.exec(CREATE_TABLE_SQL)
-    // 旧库迁移：旧版本构建已建的 sessions 表缺用量统计列 → 逐列补齐（既有行取默认 0）
+    // 旧库迁移：旧版本构建已建的 sessions 表缺 client_ip / 用量统计列 → 逐列补齐（既有行取默认值）
     const existingColumns = this.db
       .prepare("PRAGMA table_info('sessions')")
       .all() as Array<{ name: string }>
-    for (const col of USAGE_COLUMN_MIGRATIONS) {
+    for (const col of COLUMN_MIGRATIONS) {
       if (!existingColumns.some((c) => c.name === col.name)) {
         this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col.ddl}`)
       }
@@ -143,7 +166,7 @@ export class SessionStore {
 
     this.getStmt = this.db.prepare<[string], SessionRow>('SELECT * FROM sessions WHERE session_key = ?')
     this.upsertStmt = this.db.prepare(
-      `INSERT OR REPLACE INTO sessions (${SESSION_COLUMNS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO sessions (${SESSION_COLUMNS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     this.touchStmt = this.db.prepare('UPDATE sessions SET updated_at = ? WHERE session_key = ?')
     this.rebindStmt = this.db.prepare(
@@ -172,6 +195,7 @@ export class SessionStore {
 
   // 绑定（覆盖式写入）：不存在则插入、存在则整体替换，created_at/updated_at 均为 now；
   // 用量统计列随整体替换重置为 0（重新绑定视为新的粘附生命周期，不继承旧统计）
+  // client_ip 随本次写入落库：它与 created_at 同源于 bind，故始终等于「该记录创建时」的客户端 IP
   bind(sessionKey: string, info: SessionBindInfo): void {
     const now = Date.now()
     this.upsertStmt.run(
@@ -181,6 +205,7 @@ export class SessionStore {
       info.downstreamModel,
       info.upstreamId,
       info.upstreamModel,
+      info.clientIp ?? '',
       now,
       now,
       0,
@@ -222,14 +247,30 @@ export class SessionStore {
 
   // 分页列表：updated_at 倒序；client 精确匹配，keyword 模糊匹配 session_id 或 upstream_id；
   // total 为满足筛选条件的总数（不含分页）
-  list(opts: { offset: number; limit: number; client?: string; keyword?: string }): SessionListResult {
-    const { offset, limit, client, keyword } = opts
+  list(opts: {
+    offset: number
+    limit: number
+    client?: string
+    keyword?: string
+    model?: string
+    ip?: string
+  }): SessionListResult {
+    const { offset, limit, client, keyword, model, ip } = opts
     // 动态拼接 WHERE 条件（SQL 片段固定，仅组合方式随参数变化，无注入面）
     const conditions: string[] = []
     const params: Array<string | number> = []
     if (client !== undefined && client !== '') {
       conditions.push('client = ?')
       params.push(client)
+    }
+    if (model !== undefined && model !== '') {
+      conditions.push('downstream_model = ?')
+      params.push(model)
+    }
+    if (ip !== undefined && ip !== '') {
+      // IP 模糊匹配：支持按网段前缀筛选（如 '192.168.' 命中该网段全部会话）
+      conditions.push('client_ip LIKE ?')
+      params.push(`%${ip}%`)
     }
     if (keyword !== undefined && keyword !== '') {
       conditions.push('(session_id LIKE ? OR upstream_id LIKE ?)')

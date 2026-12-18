@@ -1,10 +1,20 @@
 <template>
   <div class="sessions-page">
-    <!-- 筛选栏：客户端下拉 / 关键字 / 操作按钮组 -->
+    <!-- 筛选栏：客户端下拉 / 虚拟模型下拉 / IP / 关键字 / 操作按钮组 -->
     <div class="filter-bar">
       <el-select v-model="client" placeholder="客户端" clearable class="client-select">
         <el-option v-for="opt in clientOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
       </el-select>
+      <el-select v-model="model" placeholder="虚拟模型" clearable class="model-select">
+        <el-option v-for="opt in modelOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+      </el-select>
+      <el-input
+        v-model="ip"
+        placeholder="IP"
+        clearable
+        class="ip-input"
+        @keyup.enter="reload"
+      />
       <el-input
         v-model="keyword"
         placeholder="关键字（session_id 或 upstream_id）"
@@ -45,6 +55,11 @@
         <el-table-column label="虚拟模型" min-width="160">
           <template #default="{ row }">
             <span class="model" :title="row.downstream_model">{{ row.downstream_model }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="访问 IP" width="140">
+          <template #default="{ row }">
+            <span class="ip" :title="row.client_ip">{{ row.client_ip || '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="粘附上游" min-width="200">
@@ -123,6 +138,7 @@ interface SessionRow {
   downstream_model: string
   upstream_id: string
   upstream_model: string
+  client_ip?: string // 会话创建时的客户端 IP（缺省空串）
   created_at: number
   updated_at: number
   // ===== 用量统计（累加值；首 token 时延 / 生成时长按测量次数 / 会话维度前端派生）=====
@@ -150,12 +166,23 @@ const clientOptions = computed(() => [
   ...clientList.value.map(c => ({ value: c, label: c })),
 ])
 
+// 已启用的虚拟模型列表（从接口动态获取）
+const modelList = ref<string[]>([])
+
+// 虚拟模型下拉选项：空串表示全部
+const modelOptions = computed(() => [
+  { value: '', label: '全部' },
+  ...modelList.value.map(m => ({ value: m, label: m })),
+])
+
 const rows = ref<SessionRow[]>([])
 const total = ref(0)
 const loading = ref(false)
 const cleaning = ref(false)
 
 const client = ref('') // 客户端筛选
+const model = ref('') // 虚拟模型筛选（精确匹配 downstream_model）
+const ip = ref('') // IP 筛选（模糊匹配 client_ip）
 const keyword = ref('') // 关键字（session_id / upstream_id）
 const page = ref(1)
 const limit = ref(20)
@@ -252,6 +279,16 @@ async function fetchClients(): Promise<void> {
   }
 }
 
+// 拉取已启用的虚拟模型列表（GET /admin/api/session-models）
+async function fetchModels(): Promise<void> {
+  try {
+    const { data } = await api.get<{ models: string[] }>('/session-models')
+    modelList.value = data.models
+  } catch (err: any) {
+    ElMessage.error(`加载虚拟模型列表失败：${err?.response?.data?.error ?? err.message}`)
+  }
+}
+
 // 拉取列表（GET /admin/api/sessions）
 async function fetchList(): Promise<void> {
   loading.value = true
@@ -261,6 +298,8 @@ async function fetchList(): Promise<void> {
       limit: String(limit.value),
     }
     if (client.value !== '') params.client = client.value
+    if (model.value !== '') params.model = model.value
+    if (ip.value.trim() !== '') params.ip = ip.value.trim()
     if (keyword.value.trim() !== '') params.keyword = keyword.value.trim()
     const { data } = await api.get<SessionListResponse>('/sessions', { params })
     rows.value = data.rows
@@ -353,7 +392,7 @@ async function cleanup(): Promise<void> {
 
 // 筛选变化 → 防抖 300ms 重新查询（避免关键词逐字输入时请求风暴）
 let debounceTimer: number | undefined
-watch([client, keyword], () => {
+watch([client, model, ip, keyword], () => {
   if (debounceTimer !== undefined) window.clearTimeout(debounceTimer)
   debounceTimer = window.setTimeout(() => {
     page.value = 1
@@ -364,6 +403,7 @@ watch([client, keyword], () => {
 
 onMounted(async () => {
   await fetchClients()
+  await fetchModels()
   await fetchList()
 })
 </script>
@@ -392,6 +432,14 @@ onMounted(async () => {
   width: 160px;
 }
 
+.model-select {
+  width: 180px;
+}
+
+.ip-input {
+  width: 160px;
+}
+
 .keyword-input {
   width: 280px;
 }
@@ -413,6 +461,13 @@ onMounted(async () => {
 .model {
   font-family: monospace;
   font-size: 12px;
+}
+
+/* 客户端 IP：等宽字体，便于比对同一网段 */
+.ip {
+  font-family: monospace;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 /* 上游单元格：id 加粗，模型名次级文字 */

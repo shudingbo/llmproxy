@@ -250,6 +250,65 @@ describe('SessionStore', () => {
     expect(row.generation_ms).toBe(0)
   })
 
+  it('bind 写入 client_ip；未提供时为空串', () => {
+    const key = 'gpt-4o::chat-uuid-1'
+    store.bind(key, makeInfo({ clientIp: '203.0.113.7' }))
+    expect(store.get(key)!.client_ip).toBe('203.0.113.7')
+
+    store.bind('gpt-4o::chat-uuid-2', makeInfo())
+    expect(store.get('gpt-4o::chat-uuid-2')!.client_ip).toBe('')
+  })
+
+  it('touch / rebind / recordUsage 不改动 client_ip（IP 恒为会话创建时的值）', async () => {
+    const key = 'gpt-4o::chat-uuid-1'
+    store.bind(key, makeInfo({ clientIp: '203.0.113.7' }))
+
+    await sleep(5)
+    store.touch(key)
+    store.rebind(key, 'up-9', 'gpt-4o-0913')
+    store.recordUsage(key, {
+      promptTokens: 1,
+      completionTokens: 2,
+      totalTokens: 3,
+      firstTokenMs: 10,
+      firstTokenMeasured: 1,
+      generationMs: 100,
+    })
+    expect(store.get(key)!.client_ip).toBe('203.0.113.7')
+  })
+
+  it('list：model 精确匹配 downstream_model；ip 模糊匹配 client_ip', () => {
+    store.bind('gpt-4o::chat-1', makeInfo({ sessionId: 'sess-alpha', clientIp: '192.168.1.10' }))
+    store.bind(
+      'claude::chat-2',
+      makeInfo({ sessionId: 'sess-beta', clientIp: '192.168.2.20', downstreamModel: 'claude' }),
+    )
+    store.bind('gpt-4o::chat-3', makeInfo({ sessionId: 'sess-gamma', clientIp: '10.0.0.5' }))
+
+    // model 精确匹配：只命中该别名的会话
+    const byModel = store.list({ offset: 0, limit: 10, model: 'gpt-4o' })
+    expect(byModel.total).toBe(2)
+    expect(byModel.rows.map((r) => r.session_id).sort()).toEqual(['sess-alpha', 'sess-gamma'])
+
+    const byOtherModel = store.list({ offset: 0, limit: 10, model: 'claude' })
+    expect(byOtherModel.total).toBe(1)
+    expect(byOtherModel.rows[0].session_id).toBe('sess-beta')
+
+    // ip 模糊匹配：网段前缀命中该网段全部会话
+    const byIp = store.list({ offset: 0, limit: 10, ip: '192.168.' })
+    expect(byIp.total).toBe(2)
+    expect(byIp.rows.map((r) => r.session_id).sort()).toEqual(['sess-alpha', 'sess-beta'])
+
+    const byExactIp = store.list({ offset: 0, limit: 10, ip: '10.0.0.5' })
+    expect(byExactIp.total).toBe(1)
+    expect(byExactIp.rows[0].session_id).toBe('sess-gamma')
+
+    // model + ip 组合筛选
+    const combined = store.list({ offset: 0, limit: 10, model: 'gpt-4o', ip: '192.168.' })
+    expect(combined.total).toBe(1)
+    expect(combined.rows[0].session_id).toBe('sess-alpha')
+  })
+
   it('recordUsage：多次累加（request_count 恒 +1，token / 首 token / 生成时长按值累加）', () => {
     const key = 'gpt-4o::chat-uuid-1'
     store.bind(key, makeInfo())
@@ -327,6 +386,8 @@ describe('SessionStore', () => {
       const row = migrated.get('gpt-4o::legacy-1')!
       expect(row.request_count).toBe(0)
       expect(row.prompt_tokens).toBe(0)
+      // 既有行没有 IP 信息 → 补列为空串
+      expect(row.client_ip).toBe('')
       expect(
         migrated.recordUsage('gpt-4o::legacy-1', {
           promptTokens: 7,

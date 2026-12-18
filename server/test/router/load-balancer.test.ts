@@ -148,11 +148,27 @@ describe('SessionAffinityLoadBalancer.pick', () => {
       downstreamModel: 'gpt-4',
       upstreamId: 'a',
       upstreamModel: 'm-a',
+      clientIp: undefined,
     })
     // 绑定后同一会话再次 pick 直接命中新映射
     const picked2 = lb.pick(abc, ctx)
     expect(picked2.upstreamId).toBe('a')
     expect(store.touchCalls).toEqual(['gpt-4::chat-123'])
+  })
+
+  it('绑定时透传 ctx.clientIp（会话创建时的访问 IP）', () => {
+    const fallback = new RecordingFallback()
+    const store = new FakeSessionStore()
+    const lb = new SessionAffinityLoadBalancer(store, fallback)
+
+    lb.pick(abc, {
+      downstreamModel: 'gpt-4',
+      sessionKey: 'gpt-4::chat-ip',
+      client: 'open-webui',
+      clientIp: '203.0.113.7',
+    })
+
+    expect(store.bindCalls[0].info.clientIp).toBe('203.0.113.7')
   })
 
   it('未命中且未提供 client 时绑定默认 unknown', () => {
